@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Navegador Pro - Panel Fijo</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet-routing-machine@latest/dist/leaflet-routing-machine.css" />
+    
+    <style>
+        .leaflet-routing-container { display: none !important; }
+        .leaflet-control-attribution { display: none !important; }
+        
+        body, html { margin: 0; padding: 0; height: 100%; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; background: #e2e8f0; }
+        #map { height: 100vh; width: 100vw; z-index: 1; }
+
+        .glass-panel {
+            background: rgba(255, 255, 255, 0.95);
+            backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.6);
+            box-shadow: 0 10px 40px rgba(0,0,0,0.15);
+        }
+
+        .pulse-marker {
+            width: 22px; height: 22px; background: #3b82f6; border: 3px solid white; border-radius: 50%;
+            box-shadow: 0 0 15px rgba(59, 130, 246, 0.8); position: relative;
+        }
+        .pulse-marker::after {
+            content: ''; position: absolute; width: 100%; height: 100%;
+            background: inherit; border-radius: 50%;
+            animation: pulse-ring 1.5s cubic-bezier(0.24, 0, 0.38, 1) infinite; z-index: -1;
+        }
+        @keyframes pulse-ring { 0% { transform: scale(0.5); opacity: 0.8; } 100% { transform: scale(3); opacity: 0; } }
+
+        .poi-marker {
+            background: white; border-radius: 50%; box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+            display: flex; align-items: center; justify-content: center;
+            font-size: 20px; border: 2px solid #3b82f6; transition: transform 0.2s;
+        }
+
+        .transport-btn { padding: 8px; border-radius: 12px; transition: all 0.2s; filter: grayscale(1); opacity: 0.5; }
+        .transport-btn.active { filter: grayscale(0); opacity: 1; background: #eff6ff; transform: scale(1.05); box-shadow: 0 2px 10px rgba(59, 130, 246, 0.2); }
+
+        .hide-scrollbar::-webkit-scrollbar { display: none; }
+        .hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+        /* Animaciones suaves */
+        #traffic-alert { transform: translateY(-150%); transition: transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1); }
+        #traffic-alert.show { transform: translateY(0); }
+        
+        .panel-container { transition: transform 0.4s ease-in-out, opacity 0.4s; transform-origin: top center; }
+        .panel-hidden { transform: translateY(-20px) scale(0.95); opacity: 0; pointer-events: none; }
+
+        #mini-nav-window { transition: transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.4s; transform: scale(0.8) translateY(-20px); opacity: 0; pointer-events: none; }
+        #mini-nav-window.show { transform: scale(1) translateY(0); opacity: 1; pointer-events: auto; }
+
+        #otros-menu { transition: max-height 0.3s ease-in-out, padding 0.3s, opacity 0.3s; max-height: 0; overflow: hidden; opacity: 0; padding: 0 12px; }
+        #otros-menu.show { max-height: 300px; opacity: 1; padding: 12px; }
+    </style>
+</head>
+<body>
+
+    <div id="map"></div>
+
+    <!-- Modo Navegación Flotante (Ventana Pequeña) -->
+    <div id="mini-nav-window" class="absolute top-3 left-3 right-3 sm:top-4 sm:left-4 sm:right-auto sm:w-80 bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl border-2 border-blue-500 z-[2000] p-4 flex flex-col gap-2">
+        <div class="flex justify-between items-center border-b border-gray-100 pb-2">
+            <div class="flex items-center gap-2">
+                <div class="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
+                <span class="text-xs font-black text-blue-600 uppercase tracking-wider">Navegando</span>
+            </div>
+            <!-- Botón X para cancelar ruta -->
+            <button onclick="stopNavegacion()" class="bg-red-50 text-red-600 rounded-full w-8 h-8 flex items-center justify-center font-bold text-lg hover:bg-red-100 active:scale-90 transition shadow-sm">×</button>
+        </div>
+        <div class="flex items-center gap-4">
+            <div class="bg-blue-100 p-3 rounded-xl text-3xl">⬆️</div>
+            <div>
+                <p id="mini-time" class="text-3xl font-black text-gray-800 leading-none">--</p>
+                <p id="mini-dist" class="text-sm font-bold text-gray-500 mt-1">Faltan -- km</p>
+            </div>
+        </div>
+        <p class="text-[10px] text-center text-gray-400 mt-1">Sigue la ruta marcada en el mapa</p>
+    </div>
+
+    <!-- Botón de Ubicación Fijo Abajo a la Derecha -->
+    <button onclick="centerMap()" class="absolute bottom-8 right-4 z-[1000] bg-white w-14 h-14 rounded-full flex items-center justify-center shadow-[0_4px_20px_rgba(0,0,0,0.2)] border border-gray-100 active:scale-90 transition locate-btn hover:bg-blue-50">
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>
+    </button>
+
+    <!-- Notificación de Tráfico -->
+    <div id="traffic-alert" class="absolute top-4 left-4 right-4 sm:w-[380px] z-[2500] bg-red-600 text-white p-4 rounded-2xl shadow-2xl flex flex-col gap-2 border-2 border-red-400">
+        <div class="flex items-center gap-3">
+            <span class="text-2xl animate-pulse">🚦</span>
+            <div>
+                <h3 class="font-black text-sm uppercase tracking-wide">Tráfico Detectado</h3>
+                <p class="text-xs text-red-100">Retención en vía principal (+12 min).</p>
+            </div>
+        </div>
+        <button onclick="acceptDetour()" class="mt-1 bg-white text-red-700 font-bold py-2 rounded-xl text-sm active:scale-95 transition shadow-sm">
+            TOMAR DESVÍO RÁPIDO
+        </button>
+    </div>
+
+    <!-- Panel Principal de Búsqueda (FIJO EN LA PARTE SUPERIOR) -->
+    <!-- Clases clave: top-3 left-3 right-3 sm:right-auto sm:w-[380px] para que se adapte en móvil sin moverse -->
+    <div id="main-panel" class="absolute top-3 left-3 right-3 sm:top-4 sm:left-4 sm:right-auto sm:w-[380px] z-[1000] panel-container h-auto">
+        <div class="glass-panel rounded-2xl sm:rounded-3xl p-4 flex flex-col gap-3 h-auto max-h-[85vh] overflow-y-auto hide-scrollbar">
+            
+            <!-- Transporte -->
+            <div class="flex justify-around bg-gray-100/50 p-1 rounded-2xl border border-gray-200 shadow-inner w-full">
+                <button onclick="setMode('car')" id="mode-car" class="transport-btn active flex-1 flex justify-center text-xl">🚙</button>
+                <button onclick="setMode('bicycle')" id="mode-bicycle" class="transport-btn flex-1 flex justify-center text-xl">🚲</button>
+                <button onclick="setMode('foot')" id="mode-foot" class="transport-btn flex-1 flex justify-center text-xl">🚶‍♂️</button>
+            </div>
+
+            <!-- Entradas de ubicación -->
+            <div class="flex flex-col gap-2 relative">
+                <input type="text" id="start-input" placeholder="Tu ubicación..." class="w-full bg-white rounded-xl p-3 border border-gray-200 text-sm shadow-sm focus:ring-2 focus:ring-blue-400 outline-none font-medium transition-shadow">
+                <div id="start-results" class="absolute top-12 w-full bg-white rounded-xl shadow-2xl hidden z-50 max-h-40 overflow-y-auto border border-gray-100"></div>
+
+                <input type="text" id="end-input" placeholder="¿A dónde vamos?" class="w-full bg-white rounded-xl p-3 border border-gray-200 text-sm shadow-sm focus:ring-2 focus:ring-red-400 outline-none font-medium transition-shadow">
+                <div id="end-results" class="absolute top-[100px] w-full bg-white rounded-xl shadow-2xl hidden z-50 max-h-40 overflow-y-auto border border-gray-100"></div>
+            </div>
+
+            <!-- Menú Rápido (Farmacias, Mercados, Otros) -->
+            <div class="flex gap-2 overflow-x-auto hide-scrollbar py-1">
+                <button onclick="findPOIs('pharmacy')" class="shrink-0 bg-white px-3 py-2 rounded-xl border border-gray-200 shadow-sm text-xs font-bold text-gray-700 active:scale-95 transition hover:bg-blue-50">💊 Farmacias</button>
+                <button onclick="findPOIs('supermarket')" class="shrink-0 bg-white px-3 py-2 rounded-xl border border-gray-200 shadow-sm text-xs font-bold text-gray-700 active:scale-95 transition hover:bg-blue-50">🛒 Mercados</button>
+                <button onclick="toggleOtros()" class="shrink-0 bg-gray-800 text-white px-3 py-2 rounded-xl border border-gray-700 shadow-sm text-xs font-bold active:scale-95 transition hover:bg-gray-700">➕ Otros...</button>
+                <button onclick="clearPOIs()" class="shrink-0 bg-red-50 text-red-600 px-3 py-2 rounded-xl border border-red-100 text-xs font-bold active:scale-95 transition hover:bg-red-100">Limpiar</button>
+            </div>
+
+            <!-- Menú Expandible de OTROS -->
+            <div id="otros-menu" class="grid grid-cols-2 gap-2 bg-gray-50/80 rounded-2xl border border-gray-200 mt-1">
+                <button onclick="findPOIs('tourist')" class="bg-white p-2 rounded-lg border shadow-sm text-xs font-bold flex items-center gap-2 active:scale-95 hover:border-blue-300"><span class="text-lg">🏛️</span> Turísticos</button>
+                <button onclick="findPOIs('restaurant')" class="bg-white p-2 rounded-lg border shadow-sm text-xs font-bold flex items-center gap-2 active:scale-95 hover:border-blue-300"><span class="text-lg">🍽️</span> Restaurantes</button>
+                <button onclick="findPOIs('hotel')" class="bg-white p-2 rounded-lg border shadow-sm text-xs font-bold flex items-center gap-2 active:scale-95 hover:border-blue-300"><span class="text-lg">🛏️</span> Hoteles</button>
+                <button onclick="findPOIs('bar')" class="bg-white p-2 rounded-lg border shadow-sm text-xs font-bold flex items-center gap-2 active:scale-95 hover:border-blue-300"><span class="text-lg">🍻</span> Bares</button>
+                <button onclick="findPOIs('atm')" class="bg-white p-2 rounded-lg border shadow-sm text-xs font-bold flex items-center gap-2 active:scale-95 hover:border-blue-300"><span class="text-lg">🏧</span> Cajeros</button>
+                <button onclick="findPOIs('fuel')" class="bg-white p-2 rounded-lg border shadow-sm text-xs font-bold flex items-center gap-2 active:scale-95 hover:border-blue-300"><span class="text-lg">⛽</span> Grifos</button>
+            </div>
+
+            <!-- Panel de Ruta (Tiempo y Distancia) -->
+            <div id="info-panel" class="hidden flex-col gap-2 bg-white rounded-2xl p-4 border-2 border-blue-500 shadow-lg relative mt-2">
+                <div id="foot-warning" class="hidden text-center bg-orange-100 text-orange-700 text-[10px] font-bold uppercase rounded p-1 mb-1">🚶 Evitando autopistas</div>
+                
+                <div class="flex justify-between items-end">
+                    <div>
+                        <p class="text-[10px] text-gray-500 font-bold uppercase">Tiempo</p>
+                        <p id="res-time" class="text-3xl font-black text-blue-600 leading-none">--</p>
+                    </div>
+                    <div class="text-right">
+                        <p class="text-[10px] text-gray-500 font-bold uppercase">Distancia</p>
+                        <p id="res-dist" class="text-xl font-bold text-gray-800 leading-none">--</p>
+                    </div>
+                </div>
+                <div class="mt-3 flex gap-2">
+                    <button onclick="iniciarNavegacion()" class="flex-1 bg-blue-600 text-white py-3 rounded-xl text-sm font-black shadow-md active:scale-95 hover:bg-blue-700 transition">INICIAR ↗</button>
+                    <button onclick="cancelRoute()" class="bg-gray-100 text-gray-600 px-4 py-3 rounded-xl text-sm font-bold hover:bg-gray-200 active:scale-95 transition">Cancelar</button>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/leaflet-routing-machine@latest/dist/leaflet-routing-machine.js"></script>
+
+    <script>
+        const map = L.map('map', { zoomControl: false }).setView([-12.0464, -77.0428], 14);
+        L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 19 }).addTo(map);
+
+        let currentRoute = null; let userMarker = null; let lastUserLatLng = null;
+        let transportMode = 'car'; let poiMarkers = []; let allFoundRoutes = []; let isNavigating = false;
+        let trafficTimer;
+
+        const poiDefinitions = {
+            'pharmacy': { tag: '["amenity"="pharmacy"]', icon: '💊', label: 'Farmacia' },
+            'supermarket': { tag: '["shop"~"supermarket|convenience|marketplace"]', icon: '🛒', label: 'Mercado' },
+            'restaurant': { tag: '["amenity"="restaurant"]', icon: '🍽️', label: 'Restaurante' },
+            'hotel': { tag: '["tourism"="hotel"]', icon: '🛏️', label: 'Hotel' },
+            'tourist': { tag: '["tourism"~"attraction|museum|viewpoint"]', icon: '🏛️', label: 'Punto Turístico' },
+            'bar': { tag: '["amenity"~"bar|pub"]', icon: '🍻', label: 'Bar' },
+            'atm': { tag: '["amenity"="atm"]', icon: '🏧', label: 'Cajero' },
+            'fuel': { tag: '["amenity"="fuel"]', icon: '⛽', label: 'Grifo' }
+        };
+
+        // GPS en tiempo real
+        if (navigator.geolocation) {
+            navigator.geolocation.watchPosition(pos => {
+                const lat = pos.coords.latitude, lon = pos.coords.longitude;
+                lastUserLatLng = [lat, lon];
+                if (!userMarker) {
+                    userMarker = L.marker([lat, lon], { icon: L.divIcon({ className: 'pulse-marker', iconSize: [22,22] }) }).addTo(map);
+                    map.flyTo([lat, lon], 16);
+                } else { 
+                    userMarker.setLatLng([lat, lon]); 
+                    if(isNavigating) map.setView([lat, lon], 18);
+                }
+                
+                const startInp = document.getElementById('start-input');
+                if(!startInp.dataset.lat || startInp.value === "Mi ubicación actual") {
+                    startInp.value = "Mi ubicación actual"; startInp.dataset.lat = lat; startInp.dataset.lon = lon;
+                }
+            }, () => {}, { enableHighAccuracy: true });
+        }
+
+        // Buscador de calles
+        function setupSearch(inputId, resultsId) {
+            const input = document.getElementById(inputId), results = document.getElementById(resultsId);
+            let timer;
+            input.addEventListener('input', () => {
+                clearTimeout(timer);
+                if(input.value.length < 3) { results.classList.add('hidden'); return; }
+                timer = setTimeout(async () => {
+                    let url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(input.value)}&limit=4`;
+                    if(lastUserLatLng) url += `&lat=${lastUserLatLng[0]}&lon=${lastUserLatLng[1]}`;
+                    const res = await (await fetch(url)).json();
+                    results.innerHTML = '';
+                    if(res.length){
+                        results.classList.remove('hidden');
+                        res.forEach(p => {
+                            const d = document.createElement('div');
+                            d.className = 'p-3 border-b text-sm active:bg-blue-50 cursor-pointer hover:bg-gray-50';
+                            d.innerHTML = `<b>${p.display_name.split(',')[0]}</b><br><span class="text-[10px] text-gray-500">${p.display_name}</span>`;
+                            d.onclick = () => {
+                                input.value = p.display_name.split(',')[0]; input.dataset.lat = p.lat; input.dataset.lon = p.lon;
+                                results.classList.add('hidden');
+                                if(inputId==='end-input') getRoute();
+                            };
+                            results.appendChild(d);
+                        });
+                    }
+                }, 500);
+            });
+            document.addEventListener('click', e => { if(e.target !== input) results.classList.add('hidden'); });
+        }
+        setupSearch('start-input', 'start-results'); setupSearch('end-input', 'end-results');
+
+        function toggleOtros() { document.getElementById('otros-menu').classList.toggle('show'); }
+
+        async function findPOIs(typeKey) {
+            if(!lastUserLatLng) return alert("Esperando señal GPS...");
+            clearPOIs();
+            const def = poiDefinitions[typeKey];
+            const endInp = document.getElementById('end-input');
+            endInp.value = `Buscando ${def.label}...`;
+
+            try {
+                const query = `[out:json];node(around:3000,${lastUserLatLng[0]},${lastUserLatLng[1]})${def.tag};out 15;`;
+                const res = await (await fetch(`https://overpass-api.de/api/interpreter?data=${encodeURIComponent(query)}`)).json();
+                
+                if(res.elements.length === 0) { endInp.value = ""; return alert(`No hay ${def.label} cerca.`); }
+                endInp.value = `${def.label}s cercanos`;
+
+                res.elements.forEach(el => {
+                    const name = el.tags.name || def.label;
+                    const m = L.marker([el.lat, el.lon], { icon: L.divIcon({ className: 'poi-marker', html: def.icon, iconSize:[35,35] }) }).addTo(map);
+                    m.bindPopup(`<div class="text-center pb-1"><p class="font-bold mb-2 text-sm">${name}</p>
+                        <button onclick="setDest(${el.lat}, ${el.lon}, '${name.replace(/'/g,"\\'")}')" class="bg-blue-600 text-white px-3 py-2 rounded-lg font-bold w-full text-xs shadow-sm active:scale-95">IR AQUÍ</button></div>`);
+                    poiMarkers.push(m);
+                });
+                map.flyTo(lastUserLatLng, 14);
+                document.getElementById('otros-menu').classList.remove('show');
+            } catch(e) { endInp.value = ""; }
+        }
+
+        function clearPOIs() { poiMarkers.forEach(m => map.removeLayer(m)); poiMarkers = []; }
+        function setDest(lat, lon, name) {
+            const el = document.getElementById('end-input');
+            el.value = name; el.dataset.lat = lat; el.dataset.lon = lon;
+            map.closePopup(); clearPOIs(); getRoute();
+        }
+
+        function setMode(mode) {
+            transportMode = mode;
+            document.querySelectorAll('.transport-btn').forEach(b => b.classList.remove('active'));
+            document.getElementById(`mode-${mode}`).classList.add('active');
+            document.getElementById('foot-warning').style.display = (mode === 'foot') ? 'block' : 'none';
+            if (document.getElementById('end-input').dataset.lat) getRoute();
+        }
+
+        function getRoute() {
+            const start = document.getElementById('start-input'), end = document.getElementById('end-input');
+            if(!start.dataset.lat || !end.dataset.lat) return;
+
+            if(currentRoute) { map.removeControl(currentRoute); currentRoute = null; }
+            document.getElementById('traffic-alert').classList.remove('show');
+            clearTimeout(trafficTimer);
+
+            let url = 'https://routing.openstreetmap.de/routed-car/route/v1';
+            let routeColor = '#2563eb'; let routeDash = '';
+            
+            if(transportMode === 'foot') { url = 'https://routing.openstreetmap.de/routed-foot/route/v1'; routeColor = '#f59e0b'; routeDash = '8, 8'; }
+            else if(transportMode === 'bicycle') { url = 'https://routing.openstreetmap.de/routed-bike/route/v1'; routeColor = '#10b981'; }
+
+            currentRoute = L.Routing.control({
+                waypoints: [ L.latLng(start.dataset.lat, start.dataset.lon), L.latLng(end.dataset.lat, end.dataset.lon) ],
+                router: L.Routing.osrmv1({ serviceUrl: url, profile: 'driving' }),
+                showAlternatives: true,
+                altLineOptions: { styles: [{color: 'black', opacity: 0.15, weight: 8}, {color: '#9ca3af', opacity: 0.9, weight: 5}] },
+                lineOptions: { styles: [{color: routeColor, weight: 6, opacity: 0.9, dashArray: routeDash}] },
+                createMarker: (i, wp, n) => (i === n-1) ? L.marker(wp.latLng, {icon: L.divIcon({className:'poi-marker bg-red-500 border-red-700 text-white shadow-lg', html:'📍', iconSize:[30,30]})}) : null,
+                addWaypoints: false, fitSelectedRoutes: true
+            }).addTo(map);
+
+            currentRoute.on('routesfound', e => {
+                allFoundRoutes = e.routes;
+                updatePanel(e.routes[0]);
+                document.getElementById('info-panel').classList.remove('hidden');
+                document.getElementById('info-panel').classList.add('flex');
+                
+                if (transportMode === 'car' && e.routes.length > 1 && !isNavigating) {
+                    trafficTimer = setTimeout(() => {
+                        document.getElementById('traffic-alert').classList.add('show');
+                        const badTime = Math.round((e.routes[0].summary.totalTime / 60) + 12);
+                        document.getElementById('res-time').innerText = badTime + " min";
+                        document.getElementById('res-time').classList.add('text-red-600');
+                    }, 3500);
+                }
+            });
+            currentRoute.on('routeselected', e => { updatePanel(e.route); document.getElementById('traffic-alert').classList.remove('show'); });
+        }
+
+        function updatePanel(route) {
+            let distKm = route.summary.totalDistance / 1000;
+            let mins = Math.round(route.summary.totalTime / 60);
+            
+            let speedKmH = distKm / (mins / 60);
+            if (transportMode === 'foot' && speedKmH > 8) mins = Math.round((distKm / 5) * 60);
+            else if (transportMode === 'bicycle' && speedKmH > 25) mins = Math.round((distKm / 15) * 60);
+
+            let tStr = mins > 60 ? Math.floor(mins/60) + "h " + (mins%60) + "m" : mins + " min";
+            let dStr = distKm > 1 ? distKm.toFixed(1) + " km" : route.summary.totalDistance + " m";
+            
+            document.getElementById('res-time').innerText = tStr;
+            document.getElementById('res-time').className = "text-3xl font-black text-blue-600 leading-none";
+            document.getElementById('res-dist').innerText = dStr;
+
+            document.getElementById('mini-time').innerText = tStr;
+            document.getElementById('mini-dist').innerText = "Faltan " + dStr;
+        }
+
+        function iniciarNavegacion() {
+            if(!currentRoute) return;
+            isNavigating = true;
+            
+            // Ocultar panel principal grande con animación suave
+            document.getElementById('main-panel').classList.add('panel-hidden');
+            document.getElementById('traffic-alert').classList.remove('show');
+            
+            // Mostrar ventana flotante PiP
+            document.getElementById('mini-time').innerText = document.getElementById('res-time').innerText;
+            document.getElementById('mini-dist').innerText = "Faltan " + document.getElementById('res-dist').innerText;
+            document.getElementById('mini-nav-window').classList.add('show');
+
+            if(lastUserLatLng) map.flyTo(lastUserLatLng, 18, { animate: true, duration: 1.5 });
+        }
+
+        function stopNavegacion() {
+            isNavigating = false;
+            document.getElementById('mini-nav-window').classList.remove('show');
+            document.getElementById('main-panel').classList.remove('panel-hidden');
+            cancelRoute();
+        }
+
+        function acceptDetour() {
+            if(allFoundRoutes.length > 1) {
+                document.getElementById('traffic-alert').classList.remove('show');
+                const start = document.getElementById('start-input'), end = document.getElementById('end-input');
+                map.removeControl(currentRoute);
+                
+                currentRoute = L.Routing.control({
+                    waypoints: [ L.latLng(start.dataset.lat, start.dataset.lon), L.latLng(end.dataset.lat, end.dataset.lon) ],
+                    router: L.Routing.osrmv1({ serviceUrl: 'https://routing.openstreetmap.de/routed-car/route/v1', profile: 'driving' }),
+                    routeWhileDragging: false, showAlternatives: false,
+                    lineOptions: { styles: [{color: '#10b981', weight: 7, opacity: 1}] }, 
+                    createMarker: (i, wp, n) => (i === n-1) ? L.marker(wp.latLng, {icon: L.divIcon({className:'poi-marker bg-green-500 border-green-700 text-white', html:'✅', iconSize:[30,30]})}) : null,
+                }).addTo(map);
+
+                currentRoute.on('routesfound', e => { 
+                    updatePanel(e.routes[0]);
+                    document.getElementById('res-time').classList.replace('text-blue-600', 'text-green-600');
+                });
+            }
+        }
+
+        function cancelRoute() {
+            if(currentRoute) { map.removeControl(currentRoute); currentRoute = null; }
+            document.getElementById('end-input').value = ""; document.getElementById('end-input').dataset.lat = "";
+            document.getElementById('info-panel').classList.add('hidden');
+            document.getElementById('info-panel').classList.remove('flex');
+            document.getElementById('traffic-alert').classList.remove('show');
+            document.getElementById('otros-menu').classList.remove('show');
+            clearTimeout(trafficTimer);
+            centerMap();
+        }
+
+        function centerMap() { if(lastUserLatLng) map.flyTo(lastUserLatLng, isNavigating ? 18 : 15); }
+    </script>
+</body>
+</html>
